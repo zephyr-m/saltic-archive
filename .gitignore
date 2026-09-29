@@ -1,5 +1,0 @@
-build/
-dist/
-**/compiled/
-obj_dir/
-.idea/
