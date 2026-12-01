@@ -1,0 +1,231 @@
+-- chooser — пробник: модель-решатель tev1 (Ollama, только выбор) пишет программу
+-- на Saltic из примитивов. Каждый шаг — вопрос «choice»: что делать дальше, как
+-- назвать, чему равно. Модель только выбирает; текст кода собирает пробник,
+-- поэтому синтаксических ошибок быть не может. В конце — сборка и запуск.
+--
+-- Chooser { lines, names, numbers } — тело program, объявленные имена, числа задачи
+-- ask(instructions, options) -> номер выбранного варианта; -1 — ответ не прочитан
+-- step() -> yes, если программа закончена; run() — весь путь
+
+use io
+use io.file
+use core.str
+use core.group
+use core.process
+use core.num
+use craft.protocols.data.json
+use craft.protocols.data.json.value
+use craft.protocols.data.json.reader
+use craft.protocols.data.json.writer
+
+URL = "http://localhost:11434/v1/systemone"
+MODEL = "tev1:0.8b"
+TASK = "Add the numbers 2 and 3 and print the sum on the screen."
+NAMES = ["sum", "first", "second", "result"]
+STEPS = 10
+SOURCE = "/tmp/claude-1000/-home-zephyr/7ea15ba7-342e-4e6b-b7b2-3e42e5752006/scratchpad/jev/made.saltic"
+BINARY = "/tmp/claude-1000/-home-zephyr/7ea15ba7-342e-4e6b-b7b2-3e42e5752006/scratchpad/jev/made"
+COMPILER = "/home/zephyr/dev/rnd/saltic/bootstrap/saltic"
+HOME = "SALTIC_HOME=/home/zephyr/dev/rnd/saltic"
+
+Chooser = Box {
+    lines = [],
+    names = [],
+    numbers = [],
+    output = "",
+    value_ops = Value {},
+    reader_ops = Reader {},
+    writer_ops = Writer {}
+
+    skill code() {
+        @body = str.join(lines, "\n")
+        out "use io\n\nprogram() \{\n{body}\n    out none\n\}\n"
+    }
+
+    skill state() {
+        @body = str.join(lines, "\n")
+        @known = str.join(names, ", ")
+        out "Task: {TASK}\nCode written so far:\n{body}\nDeclared variables: {known}\nIf the code is run now, it prints: \"{output}\""
+    }
+
+    skill finished() {
+        @question = value_ops.object([
+            value_ops.field("type", value_ops.string("noul")),
+            value_ops.field("instructions", value_ops.string("Does the code written so far already do the whole task?")),
+            value_ops.field("criteria", value_ops.object([
+                value_ops.field("true", value_ops.string("The code already does everything the task asks; nothing more needs to be added.")),
+                value_ops.field("false", value_ops.string("The code is still missing something needed to do the task."))
+            ]))
+        ])
+        @answer = send(question)
+        @truth = value_ops.get(answer, "noul")
+        @said = truth.value.number
+        io.show("  ? задача выполнена?\n    → {said}")
+        (str.contains(said, "e") == yes) {
+            out no
+        }
+        (str.get(said, 0) == "1") {
+            out yes
+        }
+        (str.bytes(said) > 2) {
+            out (num.digit_value(str.get(said, 2)) >= 5)
+        }
+        out no
+    }
+
+    skill try() {
+        file.write(SOURCE, code())
+        @built = process.capture([COMPILER, SOURCE, BINARY, "16777216", "x86_64"], "", [HOME])
+        (built.code == 0) {
+            @ran = process.capture([BINARY], "", [])
+            output = ran.output
+            io.show("  [IDE] собрано и запущено, вывод: «{output}»")
+            out none
+        }
+        output = "the program did not compile"
+        io.show("  [IDE] {output}")
+        out none
+    }
+
+    skill ask(instructions, options) {
+        @criteria = []
+        drum (options) {
+            criteria = group.add(criteria, value_ops.field("o{beat}", value_ops.string(group.get(options, beat))))
+        }
+        @question = value_ops.object([
+            value_ops.field("type", value_ops.string("choice")),
+            value_ops.field("instructions", value_ops.string(instructions)),
+            value_ops.field("criteria", value_ops.object(criteria))
+        ])
+        @answer = send(question)
+        @choice = value_ops.get(answer, "choice")
+        @sure = value_ops.get(answer, "confidence")
+        drum (options) {
+            (value_ops.string_equal(choice.value, "o{beat}") == yes) {
+                @picked = group.get(options, beat)
+                io.show("  ? {instructions}\n    → {picked}  (уверенность {sure.value.number})")
+                out beat
+            }
+        }
+        io.show("  ответ без выбора")
+        out -1
+    }
+
+    skill send(question) {
+        @body = value_ops.object([
+            value_ops.field("model", value_ops.string(MODEL)),
+            value_ops.field("state", value_ops.string(state())),
+            value_ops.field("questions", value_ops.object([value_ops.field("q", question)]))
+        ])
+        @sent = writer_ops.encode(body)
+        @reply = process.capture(["curl", "-s", URL, "-H", "Content-Type: application/json", "-d", sent], "", [])
+        @parsed = reader_ops.parse(reply.output)
+        (parsed.ok == no) {
+            io.show("  ответ не JSON: {reply.output}")
+            out value_ops.null_value()
+        }
+        @answers = value_ops.get(parsed.value, "answers")
+        @answer = value_ops.get(answers.value, "q")
+        out answer.value
+    }
+
+    skill operand(instructions) {
+        @options = group.concat(numbers, names)
+        @index = ask(instructions, options)
+        (index < 0) {
+            out ""
+        }
+        out group.get(options, index)
+    }
+
+    skill declare() {
+        @index = ask("What should the new variable be called?", NAMES)
+        (index < 0) {
+            out no
+        }
+        @name = group.get(NAMES, index)
+        @kind = ask("What will the variable {name} be equal to?", ["a single number or variable", "the sum of two values"])
+        (kind == 0) {
+            @single = operand("Which value goes into {name}?")
+            lines = group.add(lines, "    @{name} = {single}")
+        }
+        (kind == 1) {
+            @left = operand("First addend for {name}?")
+            @right = operand("Second addend for {name}?")
+            lines = group.add(lines, "    @{name} = {left} + {right}")
+        }
+        names = group.add(names, name)
+        out (kind >= 0)
+    }
+
+    skill show() {
+        (group.count(names) == 0) {
+            out no
+        }
+        @index = ask("Which variable should be printed on the screen?", names)
+        (index < 0) {
+            out no
+        }
+        @name = group.get(names, index)
+        lines = group.add(lines, "    io.show(\"\{{name}\}\")")
+        out yes
+    }
+
+    skill step() {
+        @actions = ["declare a new variable"]
+        (group.count(names) > 0) {
+            actions = group.add(actions, "print the value of a variable on the screen")
+        }
+        @index = ask("Which action should be done next to complete the task?", actions)
+        (index < 0) {
+            out yes
+        }
+        @action = group.get(actions, index)
+        (action == "declare a new variable") {
+            declare()
+        }
+        (action == "print the value of a variable on the screen") {
+            show()
+        }
+        try()
+        out finished()
+    }
+
+    skill run() {
+        @words = str.split(TASK, " ")
+        drum (words) {
+            @word = group.get(words, beat)
+            (str.bytes(word) > 0) {
+                (str.is_digit(str.get(word, 0)) == yes) {
+                    numbers = group.add(numbers, word)
+                }
+            }
+        }
+        @found = str.join(numbers, ", ")
+        io.show("задача: {TASK}\nчисла из задачи: {found}\n")
+        @done = no
+        drum (STEPS) {
+            (done == no) {
+                @number = beat + 1
+                io.show("шаг {number}")
+                done = step()
+            }
+        }
+        @made = code()
+        io.show("\nпрограмма, собранная из выборов:\n{made}")
+        file.write(SOURCE, made)
+        @built = process.capture([COMPILER, SOURCE, BINARY, "16777216", "x86_64"], "", [HOME])
+        io.show("сборка: код {built.code}\n{built.output}")
+        (built.code == 0) {
+            @ran = process.capture([BINARY], "", [])
+            io.show("запуск: «{ran.output}»")
+        }
+        out none
+    }
+}
+
+program() {
+    @chooser = Chooser {}
+    chooser.run()
+    out none
+}
