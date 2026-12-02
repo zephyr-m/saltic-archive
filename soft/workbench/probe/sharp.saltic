@@ -1,0 +1,70 @@
+-- sharp — проба резкости букв (03.12.2026): строка TEXT шрифтом Inter кеглем
+-- SIZE нашим растеризатором (fonts/raster.line_image) — в файл PGM (серый,
+-- 255 — чернила), чтобы сравнить рядом с FreeType. Путь файла — OUT.
+
+use io.file
+use core.str
+use core.bytes
+use core.group
+use tarantul.fonts.ttf
+use tarantul.fonts.raster
+
+TEXT = "Saltic: packages, version 357:110:426 — Шрифт Inter"
+SIZE = 15
+FONT = "tarantul/fonts/inter/Inter-Regular.ttf"
+OUT = ".cache/sharp-ours.pgm"
+LCD = ".cache/sharp-lcd.ppm"
+
+program() {
+    @ttf_ops = ttf.Ttf {}
+    @raster_ops = raster.Raster {}
+    @font = ttf_ops.ttf_open(ttf_ops.from_bytes(file.read_bytes(FONT)))
+    @image = raster_ops.line_image(font, TEXT, SIZE)
+    @head = "P5\n{image.width} {image.height}\n255\n"
+    @buffer = bytes.new(str.bytes(head) + image.width * image.height)
+    drum (str.bytes(head)) {
+        bytes.set(buffer, beat, str.byte(head, beat))
+    }
+    drum (image.width * image.height) {
+        bytes.set(buffer, str.bytes(head) + beat, bytes.get(image.pixels, beat))
+    }
+    file.write_bytes(OUT, buffer)
+    @glyphs = []
+    @width = 0
+    @letters = str.letters(TEXT)
+    drum (letters) {
+        @made = raster_ops.raster_lcd(font, raster_ops.code_of(group.get(letters, beat)), SIZE)
+        glyphs = group.add(glyphs, made)
+        width = width + made.advance
+    }
+    @rise = image.height * 3 / 4
+    @color_head = "P6\n{width} {image.height}\n255\n"
+    @colors = bytes.new(str.bytes(color_head) + width * image.height * 3)
+    drum (str.bytes(color_head)) {
+        bytes.set(colors, beat, str.byte(color_head, beat))
+    }
+    drum (width * image.height * 3) {
+        bytes.set(colors, str.bytes(color_head) + beat, 255)
+    }
+    @pen = 0
+    drum (glyphs) {
+        @glyph = group.get(glyphs, beat)
+        drum (glyph.height) {
+            @row = rise - glyph.top + beat
+            @source = beat * glyph.width * 3
+            drum (glyph.width * 3) {
+                @column = (pen + glyph.left) * 3 + beat
+                ((row >= 0) ○ (row < image.height) ○ (column >= 0) ○ (column < width * 3)) {
+                    @spot = str.bytes(color_head) + row * width * 3 + column
+                    @value = 255 - bytes.get(glyph.mask, source + beat)
+                    (value < bytes.get(colors, spot)) {
+                        bytes.set(colors, spot, value)
+                    }
+                }
+            }
+        }
+        pen = pen + glyph.advance
+    }
+    file.write_bytes(LCD, colors)
+    out none
+}

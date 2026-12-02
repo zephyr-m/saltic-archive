@@ -1,0 +1,86 @@
+-- sizes — проба кеглей под сетку (03.12.2026): у Inter и JetBrains Mono для
+-- кеглей FROM…TO — высота строчных («x»), заглавных («H») и толщина палочки
+-- («l» у Inter, «n» у Mono) в пикселях и промах до целого (в сотых пикселя);
+-- сумма промахов — чем меньше, тем меньше хинтингу тянуть букву.
+
+use io
+use io.file
+use core.str
+use core.group
+use tarantul.fonts.ttf
+use tarantul.fonts.raster
+
+FONTS = [["Inter", "tarantul/fonts/inter/Inter-Regular.ttf", 108], ["Inter Bold", "tarantul/fonts/inter/Inter-Bold.ttf", 108], ["JetBrains Mono", "tarantul/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf", 124]]
+FROM = 10
+TO = 36
+BIG = 1000
+
+skill miss(hundredths) {
+    @rest = hundredths % 100
+    (rest > 50) {
+        out 100 - rest
+    }
+    out rest
+}
+
+skill stem(raster_ops, ttf_ops, font, code) {
+    @contours = ttf_ops.outline(font, ttf_ops.ttf_glyph_of(font, code))
+    @least = 1000000
+    @most = -1000000
+    drum (contours) {
+        @contour = group.get(contours, beat)
+        drum (contour) {
+            @x = group.get(group.get(contour, beat), 0)
+            (x < least) {
+                least = x
+            }
+            (x > most) {
+                most = x
+            }
+        }
+    }
+    out (most - least) * BIG * raster.FINE / font.units
+}
+
+skill shown(hundredths) {
+    @whole = hundredths / 100
+    @part = hundredths % 100
+    (part < 10) {
+        out "{whole}.0{part}"
+    }
+    out "{whole}.{part}"
+}
+
+program() {
+    @ttf_ops = ttf.Ttf {}
+    @raster_ops = raster.Raster {}
+    drum (FONTS) {
+        @entry = group.get(FONTS, beat)
+        @font = ttf_ops.ttf_open(ttf_ops.from_bytes(file.read_bytes(group.get(entry, 1))))
+        @low = raster_ops.glyph_top(font, 120)
+        @high = raster_ops.glyph_top(font, 72)
+        @thick = stem(raster_ops, ttf_ops, font, group.get(entry, 2))
+        @name = group.get(entry, 0)
+        @units = font.units
+        io.show("== {name}: строчные {low}, заглавные {high} из {units}; палочка {thick} на {BIG} px в долях 1/64")
+        io.show("кегль  строчные  заглавные  палочка   промах (сотые: стр + загл + пал)")
+        drum (TO - FROM + 1) {
+            @size = FROM + beat
+            @low_h = low * size * 100 / font.units
+            @high_h = high * size * 100 / font.units
+            @thick_h = thick * size * 100 / (BIG * raster.FINE)
+            @thick_miss = miss(thick_h)
+            (thick_h < 100) {
+                thick_miss = 100 - thick_h
+            }
+            @low_miss = miss(low_h)
+            @high_miss = miss(high_h)
+            @total = low_miss + high_miss + thick_miss
+            @a = shown(low_h)
+            @c = shown(high_h)
+            @e = shown(thick_h)
+            io.show("{size}     {a}     {c}     {e}     {low_miss} + {high_miss} + {thick_miss} = {total}")
+        }
+    }
+    out none
+}
